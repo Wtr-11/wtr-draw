@@ -29,7 +29,7 @@ h1,h2,p{margin:0;text-wrap:balance}
 <script>
 /* ===== إعدادات الصفحة (عدّل هنا فقط) ===== */
 const CONFIG = {
-  ENDPOINT: "https://script.google.com/macros/s/AKfycbwvV6SxED8-qqAQBE5uP46JCeySvR5507Movq_nvcuL9zDnDlawbAQtAl5PwVbHyotvcg/exec",          // رابط Google Apps Script (Web App). فاضي = وضع معاينة بدون حفظ
+  ENDPOINT: "https://script.google.com/macros/s/AKfycbypCTWPeT8RoLG1DdcWj46aJZF9-1OkDJ61aujJ7pL5vrCW0SAyfkjnivDP0aKGi75sLQ/exec",          // رابط Google Apps Script (Web App). فاضي = وضع معاينة بدون حفظ
   TERMS_URL: "",         // رابط صفحة شروط السحب (اختياري)
   MOBILE_ONLY: false,     // true = السحب متاح من الجوال فقط، وأجهزة الكمبيوتر تشوف رسالة
   END_DATE: "2027-01-05T00:00:00+03:00"  // موعد إعلان الفائزين بتوقيت السعودية
@@ -373,7 +373,7 @@ const geoReady = (async () => {
 })();
 
 async function send(data){
-  if (!CONFIG.ENDPOINT) { await new Promise(r => setTimeout(r, 700)); return; }
+  if (!CONFIG.ENDPOINT) { await new Promise(r => setTimeout(r, 700)); return { ok: true }; }
   const geo = await Promise.race([geoReady, new Promise(r => setTimeout(() => r({ city: "", region: "" }), 1500))]);
   const body = {
     name: data.name, phone: data.phone,
@@ -382,7 +382,30 @@ async function send(data){
     campaign: Q.get("utm_campaign") || "", content: Q.get("utm_content") || "",
     page: location.href.split("#")[0]
   };
-  await fetch(CONFIG.ENDPOINT, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(body) });
+  const post = (extra, init) => fetch(CONFIG.ENDPOINT, Object.assign({
+    method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(Object.assign({}, body, extra))
+  }, init));
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const c = new AbortController(), tm = setTimeout(() => c.abort(), 15000);
+      let j;
+      try { j = await (await post({}, { signal: c.signal })).json(); } finally { clearTimeout(tm); }
+      if (j && j.ok) return j;
+      if (j && (j.error === "closed" || j.error === "invalid")) { const e = new Error(j.error); e.final = true; throw e; }
+      lastErr = new Error((j && j.error) || "server");
+    } catch (e) {
+      if (e.final) throw e;
+      lastErr = e;
+      if (e instanceof TypeError) {
+        /* لو المتصفح منع قراءة الرد، نعيد الإرسال بدون قراءة (آمن: السيرفر يمنع تكرار نفس الرقم) */
+        try { await post({ retry: true }, { mode: "no-cors" }); return { ok: true, unconfirmed: true }; } catch (e2) { lastErr = e2; }
+      }
+    }
+    await new Promise(r => setTimeout(r, 800 * (attempt + 1) + Math.random() * 400));
+  }
+  throw lastErr || new Error("failed");
 }
 
 $("f").addEventListener("submit", async e => {
@@ -393,13 +416,16 @@ $("f").addEventListener("submit", async e => {
   const btn = $("go");
   btn.disabled = true; $("go-t").textContent = "جارٍ التسجيل…";
   try {
-    await send(data);
-    trackLead();
-    markDone(); showOk(false);
+    const res = await send(data);
+    if (!res.duplicate) trackLead();
+    markDone();
+    showOk(!!res.duplicate, res.duplicate ? "رقمك مسجّل مسبقًا في السحب، ومشاركتك محفوظة." : "");
     $("ok-h").focus({ preventScroll: true });
     $("card").scrollIntoView({ behavior: "smooth", block: "center" });
   } catch (err) {
-    $("formerr").textContent = "تعذّر التسجيل. تحقق من الاتصال وحاول مرة أخرى.";
+    $("formerr").textContent = err.message === "closed" ? "انتهى التسجيل في السحب."
+      : err.message === "invalid" ? "تعذّر قبول البيانات. راجع الاسم ورقم الجوال."
+      : "تعذّر التسجيل. تحقق من الاتصال وحاول مرة أخرى.";
     btn.disabled = false; $("go-t").textContent = "شارك بالسحب";
   }
 });
@@ -414,7 +440,7 @@ function markDone(){
   try { localStorage.setItem(DONE_KEY, String(Date.now())); } catch(e){}
   try { document.cookie = DONE_KEY + "=1; max-age=31536000; path=/; SameSite=Lax"; } catch(e){}
 }
-function showOk(again){ $("f").hidden = true; $("ok").hidden = false; $("again").hidden = !again; }
+function showOk(again, msg){ if (msg) $("again").textContent = msg; $("f").hidden = true; $("ok").hidden = false; $("again").hidden = !again; }
 if (Q.has("reset")) { /* للتجربة فقط: أضف ?reset للرابط */
   try { localStorage.removeItem(DONE_KEY); } catch(e){}
   document.cookie = DONE_KEY + "=; max-age=0; path=/";
